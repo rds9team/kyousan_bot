@@ -1,3 +1,15 @@
+"""Akeome fastest-race cog (staging copy, 2026-12-21).
+
+Production already runs an earlier version of this cog. Deltas staged here:
+- valid window is 0:00:00.000-0:00:59.999 JST (was <=60.0s, which also
+  admitted exactly 0:01:00.000)
+- flying starts (23:59 JST) get a visible reaction on the message
+  (was recorded silently, shown only in the result post)
+- the 00:01:10 result post is skipped on days with no records
+  (was posted every day with an empty "no data" field)
+Deploy: replace cogs/akeome.py on the VPS and restart the kyousan bot
+(yuto explicit GO only; not done in staging).
+"""
 import asyncio
 import datetime
 import logging
@@ -9,9 +21,26 @@ from config import JST, AKEOME_STAMP_ID, NUMBER_EMOJIS, ALLOWED_GUILD_ID
 
 logger = logging.getLogger(__name__)
 
+AKEOME_KEYWORDS = ("あけおめ", "明けおめ", "あけましておめでとう", "明けましておめでとう")
+
+
+def judge_akeome_time(dt_jst: datetime.datetime):
+    """JST時刻からあけおめ判定を行う。(date_str, ms, is_flying) または None を返す。"""
+    today_00 = datetime.datetime.combine(dt_jst.date(), datetime.time.min, tzinfo=JST)
+    tomorrow_00 = today_00 + datetime.timedelta(days=1)
+    if dt_jst.hour == 23 and dt_jst.minute == 59:
+        return tomorrow_00.strftime("%Y-%m-%d"), (dt_jst - tomorrow_00).total_seconds() * 1000, 1
+    sec_diff = (dt_jst - today_00).total_seconds()
+    if dt_jst.hour == 0 and 0.0 <= sec_diff < 60.0:
+        return today_00.strftime("%Y-%m-%d"), sec_diff * 1000, 0
+    return None
+
+
 class AkeomeCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        if AKEOME_STAMP_ID is None:
+            logger.warning("AKEOME_STAMP_ID が未設定のためスタンプ検知は無効です。メッセージ検知のみ有効です。")
         self.announce_daily_akeome.start()
 
     def cog_unload(self):
@@ -26,6 +55,45 @@ class AkeomeCog(commands.Cog):
                 return f"同志({uid})"
         return user.display_name if user else f"同志({uid})"
 
+    async def _record_and_announce(self, user_id: int, dt_jst: datetime.datetime, message: discord.Message):
+        judged = judge_akeome_time(dt_jst)
+        if judged is None:
+            logger.info("あけおめ検知: 時間外のため記録しません (user=%s, time=%s)", user_id, dt_jst.isoformat())
+            return
+        date_str, ms, is_flying = judged
+        is_saved = await asyncio.to_thread(database.save_akeome_record, user_id, date_str, ms, is_flying)
+        if not is_saved:
+            logger.info("あけおめ検知: 既に記録済みのためスキップ (user=%s, date=%s)", user_id, date_str)
+            return
+        logger.info("あけおめ記録: user=%s date=%s ms=%.3f flying=%s", user_id, date_str, ms, is_flying)
+        if is_flying:
+            # Visible flying-start mark; result post still lists them.
+            try:
+                await message.add_reaction("\U0001F6AB")  # no-entry sign
+            except discord.HTTPException as e:
+                logger.warning("フライング表示のリアクション追加に失敗しました: %s", e)
+            return
+        try:
+            user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            await self.announce_akeome_rank(message, user, date_str)
+        except discord.HTTPException as e:
+            logger.warning("あけおめランク通知の処理中にエラーが発生しました: %s", e)
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message):
+        if message.author.bot:
+            return
+        if message.guild is None or message.guild.id != ALLOWED_GUILD_ID:
+            return
+        if not any(k in message.content for k in AKEOME_KEYWORDS):
+            return
+        race_channel_id = await asyncio.to_thread(database.get_race_channel_id)
+        if race_channel_id and message.channel.id != race_channel_id:
+            logger.info("あけおめ検知: 受付チャンネル外のため記録しません (channel=%s)", message.channel.id)
+            return
+        dt_jst = message.created_at.astimezone(JST)
+        await self._record_and_announce(message.author.id, dt_jst, message)
+
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
         if self.bot.user and payload.user_id == self.bot.user.id:
@@ -35,50 +103,34 @@ class AkeomeCog(commands.Cog):
 
         if payload.guild_id and payload.guild_id != ALLOWED_GUILD_ID:
             return
-            
+
+        if AKEOME_STAMP_ID is None:
+            return
+
         emoji_id = payload.emoji.id
         if emoji_id != AKEOME_STAMP_ID:
+            logger.info("あけおめ検知: スタンプ不一致のため記録しません (got=%s, expected=%s)", emoji_id, AKEOME_STAMP_ID)
             return
 
         race_channel_id = await asyncio.to_thread(database.get_race_channel_id)
         if race_channel_id and payload.channel_id != race_channel_id:
+            logger.info("あけおめ検知: 受付チャンネル外のため記録しません (channel=%s)", payload.channel_id)
+            return
+
+        channel = self.bot.get_channel(payload.channel_id)
+        if not channel:
+            try:
+                channel = await self.bot.fetch_channel(payload.channel_id)
+            except discord.HTTPException:
+                return
+        try:
+            msg = await channel.fetch_message(payload.message_id)
+        except discord.HTTPException as e:
+            logger.warning("あけおめ対象メッセージの取得に失敗しました: %s", e)
             return
 
         now_jst = datetime.datetime.now(JST)
-        today_00 = datetime.datetime.combine(now_jst.date(), datetime.time.min, tzinfo=JST)
-        tomorrow_00 = today_00 + datetime.timedelta(days=1)
-
-        if now_jst.hour == 23 and now_jst.minute == 59:
-            await asyncio.to_thread(
-                database.save_akeome_record,
-                payload.user_id,
-                tomorrow_00.strftime("%Y-%m-%d"),
-                (now_jst - tomorrow_00).total_seconds() * 1000,
-                1
-            )
-            return
-
-        sec_diff = (now_jst - today_00).total_seconds()
-        if now_jst.hour == 0 and 0.0 <= sec_diff <= 60.0:
-            date_str = today_00.strftime("%Y-%m-%d")
-            ms = sec_diff * 1000
-            is_saved = await asyncio.to_thread(database.save_akeome_record, payload.user_id, date_str, ms, 0)
-            if not is_saved:
-                return
-
-            channel = self.bot.get_channel(payload.channel_id)
-            if not channel:
-                try:
-                    channel = await self.bot.fetch_channel(payload.channel_id)
-                except discord.HTTPException:
-                    return
-            if channel:
-                try:
-                    msg = await channel.fetch_message(payload.message_id)
-                    user = self.bot.get_user(payload.user_id) or await self.bot.fetch_user(payload.user_id)
-                    await self.announce_akeome_rank(msg, user, date_str)
-                except discord.HTTPException as e:
-                    logger.warning("あけおめランク通知の処理中にエラーが発生しました: %s", e)
+        await self._record_and_announce(payload.user_id, now_jst, msg)
 
     async def announce_akeome_rank(self, message: discord.Message, user: discord.User, date_str: str):
         rank = await asyncio.to_thread(database.get_akeome_today_rank, user.id, date_str)
@@ -130,6 +182,8 @@ class AkeomeCog(commands.Cog):
         today_str = datetime.datetime.now(JST).strftime("%Y-%m-%d")
 
         success_records, flying_records = await asyncio.to_thread(database.fetch_daily_akeome_data, today_str)
+        if not success_records and not flying_records:
+            return  # no race today; do not post an empty result
         embed = discord.Embed(title=f"あけおめ計測結果 ({today_str})", color=discord.Color.red())
 
         s_lines = []

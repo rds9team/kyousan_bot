@@ -17,20 +17,13 @@ intents.guilds = True
 intents.members = True
 
 UNAUTHORIZED_GUILD_WARNING = (
-    "**【Discord System Notice】**\n"
-    "このアプリケーション（ID: 1370574936963285052 専用）は、認可されたギルド以外での利用が制限されています。\n"
-    "未認可ギルドからのインタラクションおよびアクセス要求はすべてブロックされました。"
+    "**お知らせ**\n"
+    "このアプリケーションは、認可されたギルド以外での利用が制限されています。\n"
+    "未認可ギルドからは利用しないでください。"
 )
 
 TARGET_USER_WARNING_DM = (
-    "**【Discord System Notice】**\n"
-    "アカウント通知: 違反警告\n\n"
-    "対象アカウント識別子: `{user_id}`\n\n"
-    "システム監視プロトコルにより、貴殿のアカウントから利用規約およびガイドラインに抵触する不正なアクセス・操作試行が検知されました。\n\n"
-    "■ **措置内容**\n"
-    "本通知は重大な規律違反に対する一度限りの公式システム警告です。直ちに該当するすべての不正操作・通信を停止してください。\n\n"
-    "■ **今後の対応について**\n"
-    "本通知以降も同様の不審な挙動または不正アクセスが確認された場合、事前の通告なくアカウントのアクセス遮断および関連サーバーからの恒久的な利用停止措置が執行されます。"
+    "**このアプリケーションは未認可ギルドからは利用しないでください。**\n"
 )
 
 class KyosanBot(commands.Bot):
@@ -60,6 +53,9 @@ class KyosanBot(commands.Bot):
             "cogs.admin",
             "cogs.fun",
             "cogs.login_bonus",
+            "cogs.minecraft_link",
+            "cogs.chat_sync",
+            "cogs.award",
         ]
         for ext in initial_extensions:
             try:
