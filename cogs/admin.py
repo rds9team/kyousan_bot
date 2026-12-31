@@ -113,15 +113,15 @@ class AdminCog(commands.Cog):
                 await asyncio.to_thread(database.bulk_save_thread_activity, all_threads)
             if notify_channel:
                 try:
-                    await notify_channel.send(f"**国家計画経済達成: 全走査対象 ({scanned_channels}/{len(targets)}チャンネル, 計{len(all_threads)}スレッド) の再構築完了。**")
+                    await notify_channel.send(f"**走査完了: 全走査対象 ({scanned_channels}/{len(targets)}チャンネル, 計{len(all_threads)}スレッド) の再構築が終わりました。**")
                 except discord.HTTPException:
                     pass
 
-    @app_commands.command(name="censor", description="【管理者/権限ロール専用】指定ユーザーのメッセージを粛清する")
+    @app_commands.command(name="censor", description="【管理者/権限ロール専用】指定ユーザーのメッセージを削除する")
     @app_commands.guild_only()
     async def censor(self, interaction: discord.Interaction, target: discord.Member, limit: int = 50):
         if not is_authorized_for_censor(interaction):
-            return await interaction.response.send_message("権限がありません。KGBに通報しました。", ephemeral=True)
+            return await interaction.response.send_message("権限がありません。", ephemeral=True)
         if not (1 <= limit <= 500):
             return await interaction.response.send_message("削除件数は 1〜500 の間で指定してください。", ephemeral=True)
         if not hasattr(interaction.channel, "purge"):
@@ -129,7 +129,7 @@ class AdminCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         try:
             deleted = await interaction.channel.purge(limit=limit, check=lambda m: m.author.id == target.id)
-            await interaction.followup.send(f"粛清完了: {target.display_name} の痕跡を {len(deleted)} 件消し去った。")
+            await interaction.followup.send(f"削除完了: {target.display_name} のメッセージを {len(deleted)} 件削除しました。")
         except discord.HTTPException as e:
             await interaction.followup.send(f"メッセージの削除に失敗しました: {e}")
 
@@ -155,7 +155,7 @@ class AdminCog(commands.Cog):
         notify: typing.Optional[bool] = None
     ):
         if not is_authorized_for_censor(interaction):
-            return await interaction.response.send_message("権限がありません。KGBに通報しました。", ephemeral=True)
+            return await interaction.response.send_message("権限がありません。", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
 
         act = action.value
@@ -204,12 +204,12 @@ class AdminCog(commands.Cog):
             await asyncio.to_thread(database.set_config, "race_channel", channel.id)
             await interaction.followup.send(f"あけおめ受付チャンネルを {channel.mention} に設定しました。")
 
-    @app_commands.command(name="soviet_sync", description="【管理者専用】指定スレッドの全ログを手動で回収し、DBを浄化する")
+    @app_commands.command(name="soviet_sync", description="【管理者専用】走査対象スレッドのログを手動で回収し、DBを更新する")
     @app_commands.guild_only()
     async def soviet_sync(self, interaction: discord.Interaction):
         if not interaction.user.guild_permissions.administrator:
-            return await interaction.response.send_message("管理者権限がありません。シベリアへ送ります。", ephemeral=True)
-        await interaction.response.send_message("国家総動員計画発動。走査を開始する。")
+            return await interaction.response.send_message("管理者権限がありません。", ephemeral=True)
+        await interaction.response.send_message("走査を開始します。")
         notify_channel = interaction.channel
         self.bot.loop.create_task(self.run_all_scans(notify_channel))
 
@@ -220,7 +220,7 @@ class AdminCog(commands.Cog):
         notify_channel = self.bot.get_channel(RANKING_CHANNEL_ID)
         if notify_channel:
             try:
-                await notify_channel.send("**【定時連絡】深夜4時の定期スレッド自動走査を開始する。**")
+                await notify_channel.send("**定期スレッド走査を開始します。**")
             except discord.HTTPException:
                 pass
         await self.run_all_scans(notify_channel)

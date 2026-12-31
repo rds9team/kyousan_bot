@@ -56,6 +56,7 @@ class KyosanBot(commands.Bot):
             "cogs.minecraft_link",
             "cogs.chat_sync",
             "cogs.award",
+            "cogs.reaction_role",
         ]
         for ext in initial_extensions:
             try:
@@ -137,7 +138,7 @@ async def on_guild_join(guild: discord.Guild):
 
 @bot.event
 async def on_ready():
-    logger.info("システム稼働。共産趣味ボット統制下オンライン。(%s)", bot.user)
+    logger.info("共産趣味ボット オンライン (%s)", bot.user)
     for guild in list(bot.guilds):
         await enforce_guild_restriction(guild)
     if not bot._startup_tasks_done:

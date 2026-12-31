@@ -142,14 +142,14 @@ def _ranking_collapsible(lines):
 
 
 def _build_ranking_view(user_lines, thread_lines, hide_user: bool, header: str = None):
-    title = "# 国家労働実績ランキング"
+    title = "# 発言数ランキング"
     if header:
         title = f"{header}\n{title}"
     children = [ui.TextDisplay(title)]
     if not hide_user:
-        children.append(ui.TextDisplay(f"## 優秀労働者 (Top {USER_LIMIT})"))
+        children.append(ui.TextDisplay(f"## 発言数 (Top {USER_LIMIT})"))
         children.append(_ranking_collapsible(user_lines) if user_lines else ui.TextDisplay("データなし"))
-    children.append(ui.TextDisplay(f"## 活発なコルホーズ (Top {THREAD_LIMIT})"))
+    children.append(ui.TextDisplay(f"## 活発なスレッド (Top {THREAD_LIMIT})"))
     children.append(_ranking_collapsible(thread_lines) if thread_lines else ui.TextDisplay("データなし"))
 
     view = ui.LayoutView(timeout=None)  # 開閉はクライアント側、timeout不要
@@ -174,17 +174,17 @@ async def generate_ranking_view(bot: commands.Bot, hide_user: bool = False, head
                     user = await bot.fetch_user(uid)
                 except Exception:
                     pass
-            user_names.append(user.display_name if user else f"同志({uid})")
+            user_names.append(user.display_name if user else f"ユーザー({uid})")
 
     # TextDisplay合計4000字上限に収まるまで名前の上限を段階的に縮める。
     # 通常データでは最初の上限 (ユーザー32字・スレッド40字) で収まる。
     for user_cap, thread_cap in ((32, 40), (24, 28), (16, 20), (12, 14)):
         user_lines = [
-            f"➡️ {idx}位 {discord.utils.escape_markdown(_truncate(name, user_cap))} : {count:,}"
+            f"{idx}位 {discord.utils.escape_markdown(_truncate(name, user_cap))} : {count:,}"
             for idx, (name, (_uid, count)) in enumerate(zip(user_names, user_ranks), 1)
         ]
         thread_lines = [
-            f"➡️ {idx}位 {discord.utils.escape_markdown(_truncate(tname, thread_cap))} : {count:,}"
+            f"{idx}位 {discord.utils.escape_markdown(_truncate(tname, thread_cap))} : {count:,}"
             for idx, (_tid, tname, count) in enumerate(thread_ranks, 1)
         ]
         view = _build_ranking_view(user_lines, thread_lines, hide_user, header)
@@ -212,7 +212,7 @@ class ActivityCog(commands.Cog):
         thread_name = message.channel.name if thread_id else None
         await asyncio.to_thread(database.increment_msg_count, message.author.id, thread_id, thread_name)
 
-    @app_commands.command(name="activity_ranking", description="現在のチャット労働実績（ランキング）を表示します")
+    @app_commands.command(name="activity_ranking", description="現在の発言数ランキングを表示します")
     @app_commands.guild_only()
     @app_commands.describe(hide_user="Trueにするとユーザーランキングを非表示にし、スレッドのみにします")
     async def activity_ranking(self, interaction: discord.Interaction, hide_user: bool = False):
@@ -221,13 +221,13 @@ class ActivityCog(commands.Cog):
         # CV2メッセージは content/embeds 不可。viewのみ送る (フラグは自動付与)
         await interaction.followup.send(view=view, allowed_mentions=discord.AllowedMentions.none())
 
-    @app_commands.command(name="stats", description="あなたの労働実績（総発言数・獲得ポイント・順位）を表示します")
+    @app_commands.command(name="stats", description="あなたの発言数・獲得ポイント・順位を表示します")
     @app_commands.guild_only()
     async def stats(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         uid = interaction.user.id
         count, rank_str, total_users, pts, pts_rank_str, consecutive = await asyncio.to_thread(database.fetch_user_stats, uid)
-        embed = discord.Embed(title="あなたの労働実績", color=discord.Color.red())
+        embed = discord.Embed(title="あなたの記録", color=discord.Color.red())
         embed.add_field(name="総発言数", value=f"{count} 回 ({rank_str})", inline=False)
         embed.add_field(name="今月のポイント", value=f"{pts} point ({pts_rank_str})", inline=True)
         embed.add_field(name="連続ログイン", value=f"{consecutive} 日", inline=True)
@@ -243,7 +243,7 @@ class ActivityCog(commands.Cog):
         if not channel:
             return
         view = await generate_ranking_view(
-            self.bot, hide_user=False, header="**【定時連絡】今週の労働・活動実績を配給する。**"
+            self.bot, hide_user=False, header="**今週のランキング**"
         )
         await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
 

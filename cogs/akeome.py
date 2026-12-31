@@ -1,14 +1,33 @@
-"""Akeome fastest-race cog (staging copy, 2026-12-21).
+"""Akeome fastest-race cog (staging copy, updated 2026-12-30).
 
-Production already runs an earlier version of this cog. Deltas staged here:
-- valid window is 0:00:00.000-0:00:59.999 JST (was <=60.0s, which also
-  admitted exactly 0:01:00.000)
-- flying starts (23:59 JST) get a visible reaction on the message
-  (was recorded silently, shown only in the result post)
-- the 00:01:10 result post is skipped on days with no records
-  (was posted every day with an empty "no data" field)
+Production runs the 2026-12-21 version of this cog (md5-matched, bot
+restarted 2026-12-26), which already has:
+- valid window 0:00:00.000-0:00:59.999 JST (0:01:00.000 excluded)
+- flying starts (23:59 JST) get a visible no-entry reaction
+- 00:01:10 automatic result post, skipped on days with no records
+
+2026-12-30 self-review fixes staged here (not yet in production):
+- CRITICAL found in prod: bot_config race_channel is unset, so the
+  00:01:10 result post silently returns and never posts. Immediate
+  no-restart fix: yuto runs /setting action:set_race_channel in the
+  race channel. This staging version also falls back to the channel
+  of the latest record, so an unset race_channel no longer kills the
+  announcement.
+- result announcement catch-up: if the bot was down at 00:01:10, post
+  on startup when still within the same morning (dedupe via
+  bot_config akeome_announced_<date>).
+- reaction path captures the timestamp before fetching the message
+  (fetch latency could push a 23:59:59 reaction into the valid window
+  or a 0:00:59 reaction out of it).
+- reaction path requires the allowed guild (DM reactions passed the
+  guild check when race_channel was unset).
+- duplicate flying posts still get the flying mark (record stays the
+  first one; the mark is per-message).
+- display names are markdown-escaped in embeds.
+
 Deploy: replace cogs/akeome.py on the VPS and restart the kyousan bot
-(yuto explicit GO only; not done in staging).
+(yuto explicit GO only; Minecraft server restart is separate and not
+needed for this).
 """
 import asyncio
 import datetime
@@ -39,6 +58,7 @@ def judge_akeome_time(dt_jst: datetime.datetime):
 class AkeomeCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self._announce_lock = asyncio.Lock()
         if AKEOME_STAMP_ID is None:
             logger.warning("AKEOME_STAMP_ID が未設定のためスタンプ検知は無効です。メッセージ検知のみ有効です。")
         self.announce_daily_akeome.start()
@@ -52,8 +72,15 @@ class AkeomeCog(commands.Cog):
             try:
                 user = await self.bot.fetch_user(uid)
             except Exception:
-                return f"同志({uid})"
-        return user.display_name if user else f"同志({uid})"
+                return f"ユーザー({uid})"
+        return discord.utils.escape_markdown(user.display_name) if user else f"ユーザー({uid})"
+
+    async def _mark_flying(self, message: discord.Message):
+        # Visible flying-start mark; result post still lists them.
+        try:
+            await message.add_reaction("\U0001F6AB")  # no-entry sign
+        except discord.HTTPException as e:
+            logger.warning("フライング表示のリアクション追加に失敗しました: %s", e)
 
     async def _record_and_announce(self, user_id: int, dt_jst: datetime.datetime, message: discord.Message):
         judged = judge_akeome_time(dt_jst)
@@ -64,14 +91,20 @@ class AkeomeCog(commands.Cog):
         is_saved = await asyncio.to_thread(database.save_akeome_record, user_id, date_str, ms, is_flying)
         if not is_saved:
             logger.info("あけおめ検知: 既に記録済みのためスキップ (user=%s, date=%s)", user_id, date_str)
+            if is_flying:
+                # Record stays the first post, but mark every flying post.
+                await self._mark_flying(message)
             return
         logger.info("あけおめ記録: user=%s date=%s ms=%.3f flying=%s", user_id, date_str, ms, is_flying)
+        # Remember where the race happened so the result post still
+        # works when race_channel was never configured.
+        try:
+            await asyncio.to_thread(
+                database.set_config, "akeome_last_channel", message.channel.id)
+        except Exception as e:
+            logger.warning("あけおめ受付チャンネルの記録に失敗しました: %s", e)
         if is_flying:
-            # Visible flying-start mark; result post still lists them.
-            try:
-                await message.add_reaction("\U0001F6AB")  # no-entry sign
-            except discord.HTTPException as e:
-                logger.warning("フライング表示のリアクション追加に失敗しました: %s", e)
+            await self._mark_flying(message)
             return
         try:
             user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
@@ -96,12 +129,15 @@ class AkeomeCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):
+        # Capture first: fetching the message below can take long enough
+        # to cross the 0:00:00 / 0:01:00 boundary.
+        now_jst = datetime.datetime.now(JST)
         if self.bot.user and payload.user_id == self.bot.user.id:
             return
         if payload.member and payload.member.bot:
             return
 
-        if payload.guild_id and payload.guild_id != ALLOWED_GUILD_ID:
+        if payload.guild_id != ALLOWED_GUILD_ID:
             return
 
         if AKEOME_STAMP_ID is None:
@@ -129,7 +165,6 @@ class AkeomeCog(commands.Cog):
             logger.warning("あけおめ対象メッセージの取得に失敗しました: %s", e)
             return
 
-        now_jst = datetime.datetime.now(JST)
         await self._record_and_announce(payload.user_id, now_jst, msg)
 
     async def announce_akeome_rank(self, message: discord.Message, user: discord.User, date_str: str):
@@ -156,34 +191,52 @@ class AkeomeCog(commands.Cog):
         prefix = now.strftime("%Y-%m-")
         rankings = await asyncio.to_thread(database.fetch_monthly_akeome_rank, prefix)
         if not rankings:
-            return await interaction.followup.send("今月の正常な記録はまだ存在しない。")
+            return await interaction.followup.send("今月の記録はまだありません。")
 
         embed = discord.Embed(title=f"月間最速ランキング ({now.strftime('%Y-%m')})", color=discord.Color.dark_red())
         desc_lines = []
         for idx, (uid, best_ms) in enumerate(rankings, 1):
             try:
                 u = self.bot.get_user(uid) or await self.bot.fetch_user(uid)
-                u_name = u.display_name if u else f"同志({uid})"
+                u_name = discord.utils.escape_markdown(u.display_name) if u else f"ユーザー({uid})"
             except Exception:
-                u_name = f"同志({uid})"
+                u_name = f"ユーザー({uid})"
             desc_lines.append(f"[{idx}位] {u_name} : +{best_ms:.3f} ms\n")
 
         embed.description = "".join(desc_lines)
         await interaction.followup.send(embed=embed)
 
-    @tasks.loop(time=datetime.time(hour=0, minute=1, second=10, tzinfo=JST))
-    async def announce_daily_akeome(self):
-        race_channel_id = await asyncio.to_thread(database.get_race_channel_id)
-        if not race_channel_id:
-            return
-        channel = self.bot.get_channel(race_channel_id)
-        if not channel:
-            return
-        today_str = datetime.datetime.now(JST).strftime("%Y-%m-%d")
+    async def _announce_result(self, today_str: str):
+        async with self._announce_lock:
+            done = await asyncio.to_thread(
+                database.get_config, f"akeome_announced_{today_str}")
+            if done:
+                return
+            success_records, flying_records = await asyncio.to_thread(
+                database.fetch_daily_akeome_data, today_str)
+            if not success_records and not flying_records:
+                return  # no race today; do not post an empty result
+            race_channel_id = await asyncio.to_thread(database.get_race_channel_id)
+            if not race_channel_id:
+                # Fallback: channel where the latest record was posted.
+                last = await asyncio.to_thread(
+                    database.get_config, "akeome_last_channel")
+                race_channel_id = int(last) if last else None
+            if not race_channel_id:
+                logger.warning("あけおめ結果発表: 受付チャンネル未設定のため投稿できません")
+                return
+            channel = self.bot.get_channel(race_channel_id)
+            if not channel:
+                try:
+                    channel = await self.bot.fetch_channel(race_channel_id)
+                except discord.HTTPException as e:
+                    logger.warning("あけおめ結果発表: チャンネル取得失敗: %s", e)
+                    return
+            await self._send_result_embed(channel, today_str, success_records, flying_records)
+            await asyncio.to_thread(
+                database.set_config, f"akeome_announced_{today_str}", "1")
 
-        success_records, flying_records = await asyncio.to_thread(database.fetch_daily_akeome_data, today_str)
-        if not success_records and not flying_records:
-            return  # no race today; do not post an empty result
+    async def _send_result_embed(self, channel, today_str, success_records, flying_records):
         embed = discord.Embed(title=f"あけおめ計測結果 ({today_str})", color=discord.Color.red())
 
         s_lines = []
@@ -216,12 +269,24 @@ class AkeomeCog(commands.Cog):
                 embed.add_field(name=field_name, value=chunk, inline=False)
 
         add_chunked_field("成功者 (最速順)", s_lines, empty_text="データなし")
-        add_chunked_field("フライング (シベリア行き)", f_lines)
+        add_chunked_field("フライング", f_lines)
         await channel.send(embed=embed)
+
+    @tasks.loop(time=datetime.time(hour=0, minute=1, second=10, tzinfo=JST))
+    async def announce_daily_akeome(self):
+        today_str = datetime.datetime.now(JST).strftime("%Y-%m-%d")
+        await self._announce_result(today_str)
 
     @announce_daily_akeome.before_loop
     async def before_announce_daily_akeome(self):
         await self.bot.wait_until_ready()
+        # Catch-up: bot was down at 00:01:10. Post late the same morning
+        # instead of losing the result; dedupe marker prevents doubles.
+        now = datetime.datetime.now(JST)
+        announce_at = datetime.datetime.combine(
+            now.date(), datetime.time(0, 1, 10), tzinfo=JST)
+        if announce_at <= now < announce_at + datetime.timedelta(hours=6):
+            await self._announce_result(now.strftime("%Y-%m-%d"))
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(AkeomeCog(bot))
